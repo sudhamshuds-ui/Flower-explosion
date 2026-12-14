@@ -1,90 +1,46 @@
-import type { FloralPalette, PaletteId, PyroLobe, SimulationParams } from './types';
+import type { ContainerDimensions } from './types';
 
-export const PALETTES: Record<PaletteId, FloralPalette> = {
-  crimson: {
-    id: 'crimson',
-    label: 'Crimson',
-    swatch: '#c92a2f',
-    core: [0.065, 0.005, 0.008],
-    mid: [0.56, 0.055, 0.065],
-    bright: [0.85, 0.19, 0.19],
-    rim: [0.99, 0.54, 0.50],
-    bgLight: '#d4d2ce',
-    bgDark: '#0e0b0c',
-  },
-  sakura: {
-    id: 'sakura',
-    label: 'Sakura',
-    swatch: '#e88da3',
-    core: [0.16, 0.03, 0.06],
-    mid: [0.74, 0.28, 0.39],
-    bright: [0.95, 0.58, 0.67],
-    rim: [1.0, 0.86, 0.90],
-    bgLight: '#dad7d5',
-    bgDark: '#0f0c0e',
-  },
-  marigold: {
-    id: 'marigold',
-    label: 'Marigold',
-    swatch: '#e0641a',
-    core: [0.10, 0.015, 0.004],
-    mid: [0.68, 0.16, 0.025],
-    bright: [0.96, 0.42, 0.08],
-    rim: [1.0, 0.78, 0.34],
-    bgLight: '#d6d3cd',
-    bgDark: '#0f0c09',
-  },
-  obsidian: {
-    id: 'obsidian',
-    label: 'Obsidian',
-    swatch: '#4a4752',
-    core: [0.018, 0.018, 0.024],
-    mid: [0.13, 0.125, 0.155],
-    bright: [0.34, 0.33, 0.39],
-    rim: [0.78, 0.76, 0.84],
-    bgLight: '#d7d6d4',
-    bgDark: '#09090c',
-  },
+/** Exact portrait invisible-box proportions matching squishy-grok */
+export const DEFAULT_CONTAINER: ContainerDimensions = {
+  width: 5.4,
+  height: 6.4,
+  depth: 1.85,
 };
 
-export const PALETTE_LIST: FloralPalette[] = [
-  PALETTES.crimson,
-  PALETTES.sakura,
-  PALETTES.marigold,
-  PALETTES.obsidian,
-];
+/** Warm gallery off-white backdrop matching squishy-grok */
+export const STUDIO_BACKGROUND = '#f6f5f2';
 
-export const DEFAULT_PARAMS: SimulationParams = {
-  turbulence: 0.62,
-  cursorForce: 0.72,
-  petalScale: 1.0,
-  returnSpeed: 0.45,
-  palette: 'crimson',
+/** Petal lifecycle & density tuning */
+export const PETAL_CONFIG = {
+  /** Maximum instanced petal capacity in GPU buffer */
+  maxPool: 260,
+  /** Ambient cluster that always floats softly inside the box */
+  ambientCount: 44,
+  /** Soft cap above which excess petals gently accelerate their scale-down drain */
+  softCap: 115,
+  /** Number of new petals burst on click/tap explosion */
+  clickBurstCount: 34,
+  /** Minimum world distance cursor travels before emitting a hover burst */
+  hoverEmitDistance: 0.24,
+  /** Number of petals emitted per hover burst step */
+  hoverEmitCount: 4,
 };
 
 /**
- * Eight overlapping billowing pyroclastic lobes sculpted to echo the
- * asymmetric cauliflower-like plume silhouette in the reference image:
- * - Heavy shadowed base
- * - Tall upper-right billowing crown
- * - Full mid-right + lower-right puffs
- * - Mid-left rising bulge + far-left trailing wisp
+ * Curated sakura petal color variations (linear-ish RGB) inspired by the
+ * soft translucent blush-to-rose cherry blossom reference:
+ * [baseColor, tipColor]
  */
-export const HERO_PYRO_LOBES: PyroLobe[] = [
-  // Central massive core puff
-  { center: [0.22, -0.35, 0.05], radius: 1.48, weight: 0.19 },
-  // Tall upper-right billowing crown
-  { center: [1.05, 1.38, -0.35], radius: 1.18, weight: 0.15 },
-  // High right-center sunlit shoulder
-  { center: [0.95, 0.42, 0.38], radius: 1.24, weight: 0.16 },
-  // Lower-right trailing billow
-  { center: [1.72, -0.68, 0.22], radius: 1.16, weight: 0.13 },
-  // Mid-left rising secondary puff
-  { center: [-1.02, 0.36, 0.18], radius: 1.12, weight: 0.14 },
-  // Far-left outer curling plume
-  { center: [-2.12, -0.58, -0.08], radius: 1.05, weight: 0.11 },
-  // Lower-left dark undercut lobe
-  { center: [-0.95, -1.05, 0.32], radius: 1.04, weight: 0.07 },
-  // Upper-right back crown depth lobe
-  { center: [1.85, 1.05, -0.68], radius: 0.92, weight: 0.05 },
+export const SAKURA_SHADES: Array<{
+  base: [number, number, number];
+  tip: [number, number, number];
+}> = [
+  // Classic soft sakura blush -> creamy white edge
+  { base: [0.91, 0.45, 0.58], tip: [1.0, 0.91, 0.94] },
+  // Delicate pale porcelain pink
+  { base: [0.95, 0.62, 0.72], tip: [1.0, 0.96, 0.97] },
+  // Warm rose-coral heart -> soft peach-blush tip
+  { base: [0.87, 0.34, 0.48], tip: [0.99, 0.80, 0.85] },
+  // Richer cherry-blossom rose petal
+  { base: [0.82, 0.27, 0.44], tip: [0.97, 0.68, 0.77] },
 ];

@@ -1,76 +1,100 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { useFrame, useThree } from '@react-three/fiber';
-import type { ThreeEvent } from '@react-three/fiber';
+import { useEffect, useRef } from 'react';
+import { useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PALETTES } from '../config';
-import type { BurstEvent, SimulationParams } from '../types';
-import { FlowerPlume } from './FlowerPlume';
+import { STUDIO_BACKGROUND } from '../config';
+import type { BurstEvent, ContainerDimensions, ProjectedCavityBounds } from '../types';
+import { SakuraSwarm } from './SakuraSwarm';
 
 interface FlowerSceneProps {
-  params: SimulationParams;
-  darkMode: boolean;
-  resetSignal: number;
+  container: ContainerDimensions;
   burstEvent: BurstEvent | null;
   onTriggerBurst: (worldPos: [number, number, number], clientX?: number, clientY?: number) => void;
   onPointerInteract: () => void;
-  onParticleCountReady: (count: number) => void;
+  onBoundsProject?: (bounds: ProjectedCavityBounds) => void;
+}
+
+const _projTL = new THREE.Vector3();
+const _projBR = new THREE.Vector3();
+
+/**
+ * Keeps the portrait invisible container (5.4 × 6.4) framed identically to
+ * squishy-grok with generous warm gallery margins across desktop & mobile,
+ * and projects its exact 3D bounding-box footprint into viewport pixels.
+ */
+function ResponsiveCameraRig({
+  container,
+  onBoundsProject,
+}: {
+  container: ContainerDimensions;
+  onBoundsProject?: (bounds: ProjectedCavityBounds) => void;
+}) {
+  const { camera, size } = useThree();
+
+  useEffect(() => {
+    if (!(camera instanceof THREE.PerspectiveCamera)) return;
+    const aspect = Math.max(0.45, size.width / Math.max(1, size.height));
+    const vFovRad = THREE.MathUtils.degToRad(camera.fov);
+    const halfTanV = Math.tan(vFovRad * 0.5);
+    const halfTanH = halfTanV * aspect;
+
+    // Comfortable gallery margins around the invisible portrait box
+    const targetH = container.height * 1.42;
+    const targetW = container.width * 1.38;
+
+    const distV = (targetH * 0.5) / halfTanV;
+    const distH = (targetW * 0.5) / halfTanH;
+    const zDist = Math.max(distV, distH, 11.4);
+
+    camera.position.set(0, 0, zDist);
+    camera.lookAt(0, 0, 0);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+
+    if (onBoundsProject && size.width > 0 && size.height > 0) {
+      const halfW = container.width * 0.5;
+      const halfH = container.height * 0.5;
+      const projZ = container.depth * 0.25;
+      _projTL.set(-halfW, halfH, projZ).project(camera);
+      _projBR.set(halfW, -halfH, projZ).project(camera);
+      const leftPx = (_projTL.x * 0.5 + 0.5) * size.width;
+      const rightPx = (_projBR.x * 0.5 + 0.5) * size.width;
+      const topPx = (0.5 - _projTL.y * 0.5) * size.height;
+      const bottomPx = (0.5 - _projBR.y * 0.5) * size.height;
+      onBoundsProject({
+        width: Math.max(0, rightPx - leftPx),
+        height: Math.max(0, bottomPx - topPx),
+        centerYOffset: (topPx + bottomPx) * 0.5 - size.height * 0.5,
+      });
+    }
+  }, [camera, container.depth, container.height, container.width, onBoundsProject, size.height, size.width]);
+
+  return null;
 }
 
 export function FlowerScene({
-  params,
-  darkMode,
-  resetSignal,
+  container,
   burstEvent,
   onTriggerBurst,
   onPointerInteract,
-  onParticleCountReady,
+  onBoundsProject,
 }: FlowerSceneProps) {
-  const { scene, camera, size } = useThree();
   const pointerWorldRef = useRef(new THREE.Vector3(0, 0, 0));
   const pointerActiveRef = useRef(false);
-  const pointerNdcRef = useRef(new THREE.Vector2(0, 0));
 
-  const targetBgColor = useMemo(() => new THREE.Color(), []);
-  const currentBgColor = useMemo(() => {
-    const pal = PALETTES[params.palette];
-    return new THREE.Color(darkMode ? pal.bgDark : pal.bgLight);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Responsive camera framing so the full billowing plume fits beautifully on desktop & portrait mobile
-  const baseCameraZ = useMemo(() => {
-    const aspect = size.width / Math.max(1, size.height);
-    if (aspect < 0.75) return 8.6;
-    if (aspect < 1.1) return 7.4;
-    return 6.35;
-  }, [size.width, size.height]);
-
-  useEffect(() => {
-    scene.background = currentBgColor;
-  }, [scene, currentBgColor]);
-
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    const pal = PALETTES[params.palette];
-    targetBgColor.set(darkMode ? pal.bgDark : pal.bgLight);
-    currentBgColor.lerp(targetBgColor, 1 - Math.exp(-8 * dt));
-    scene.background = currentBgColor;
-
-    // Gentle studio parallax camera drift following cursor
-    const targetX = pointerActiveRef.current ? pointerNdcRef.current.x * 0.42 : 0;
-    const targetY = 0.08 + (pointerActiveRef.current ? pointerNdcRef.current.y * 0.28 : 0);
-    const camLerp = 1 - Math.exp(-3.2 * dt);
-    camera.position.x = THREE.MathUtils.lerp(camera.position.x, targetX, camLerp);
-    camera.position.y = THREE.MathUtils.lerp(camera.position.y, targetY, camLerp);
-    camera.position.z = THREE.MathUtils.lerp(camera.position.z, baseCameraZ, camLerp);
-    camera.lookAt(0.05, 0.02, 0);
-  });
+  const handlePointerEnter = (e: ThreeEvent<PointerEvent>) => {
+    pointerWorldRef.current.copy(e.point);
+    pointerActiveRef.current = true;
+    onPointerInteract();
+  };
 
   const handlePointerMove = (e: ThreeEvent<PointerEvent>) => {
     pointerWorldRef.current.copy(e.point);
     pointerActiveRef.current = true;
-    pointerNdcRef.current.set(e.pointer.x, e.pointer.y);
     onPointerInteract();
+  };
+
+  const handlePointerLeave = () => {
+    pointerActiveRef.current = false;
   };
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
@@ -78,36 +102,33 @@ export function FlowerScene({
     pointerActiveRef.current = true;
     onPointerInteract();
     onTriggerBurst(
-      [e.point.x, e.point.y, e.point.z + 0.15],
+      [e.point.x, e.point.y, e.point.z],
       e.nativeEvent.clientX,
       e.nativeEvent.clientY,
     );
   };
 
-  const handlePointerOut = () => {
-    pointerActiveRef.current = false;
-  };
-
   return (
     <>
-      <FlowerPlume
-        params={params}
-        darkMode={darkMode}
-        resetSignal={resetSignal}
-        burstEvent={burstEvent}
+      <color attach="background" args={[STUDIO_BACKGROUND]} />
+      <ResponsiveCameraRig container={container} onBoundsProject={onBoundsProject} />
+
+      <SakuraSwarm
+        container={container}
         pointerWorldRef={pointerWorldRef}
         pointerActiveRef={pointerActiveRef}
-        onParticleCountReady={onParticleCountReady}
+        burstEvent={burstEvent}
       />
 
-      {/* Full-viewport invisible raycast plane at z = 0 for buttery 3D cursor advection */}
+      {/* Invisible portrait box hover & click plane matching squishy-grok */}
       <mesh
-        position={[0, 0, 0]}
+        position={[0, 0, container.depth * 0.25]}
+        onPointerEnter={handlePointerEnter}
         onPointerMove={handlePointerMove}
+        onPointerLeave={handlePointerLeave}
         onPointerDown={handlePointerDown}
-        onPointerOut={handlePointerOut}
       >
-        <planeGeometry args={[28, 20]} />
+        <planeGeometry args={[container.width, container.height]} />
         <meshBasicMaterial transparent opacity={0} depthWrite={false} />
       </mesh>
     </>

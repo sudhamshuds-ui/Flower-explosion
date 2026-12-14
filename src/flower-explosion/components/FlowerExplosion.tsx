@@ -1,10 +1,9 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import clsx from 'clsx';
-import { DEFAULT_PARAMS, PALETTES } from '../config';
-import type { BurstEvent, SimulationParams } from '../types';
-import { FloatingDock } from './FloatingDock';
+import { DEFAULT_CONTAINER, STUDIO_BACKGROUND } from '../config';
+import type { BurstEvent, ProjectedCavityBounds } from '../types';
 import { FlowerScene } from './FlowerScene';
 import '../styles/flower-explosion.css';
 
@@ -18,27 +17,19 @@ export function FlowerExplosion() {
   const rootRef = useRef<HTMLDivElement>(null);
   const nextBurstIdRef = useRef(1);
   const nextRippleIdRef = useRef(1);
+  const frameMaskId = useId();
 
-  const [params, setParams] = useState<SimulationParams>(DEFAULT_PARAMS);
-  const [darkMode, setDarkMode] = useState(false);
-  const [tuneOpen, setTuneOpen] = useState(false);
-  const [burstCount, setBurstCount] = useState(1);
-  const [particleCount, setParticleCount] = useState(16384);
-  const [resetSignal, setResetSignal] = useState(0);
   const [burstEvent, setBurstEvent] = useState<BurstEvent | null>(null);
   const [hasInteracted, setHasInteracted] = useState(false);
   const [ripples, setRipples] = useState<TapRipple[]>([]);
+  const [frameSize, setFrameSize] = useState({ w: 468, h: 556 });
 
-  const activePalette = PALETTES[params.palette];
-  const bgColor = darkMode ? activePalette.bgDark : activePalette.bgLight;
-
-  // Sync page chrome / mobile theme-color smoothly
   useEffect(() => {
-    document.body.style.backgroundColor = bgColor;
-    document.documentElement.style.backgroundColor = bgColor;
+    document.body.style.backgroundColor = STUDIO_BACKGROUND;
+    document.documentElement.style.backgroundColor = STUDIO_BACKGROUND;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', bgColor);
-  }, [bgColor]);
+    if (meta) meta.setAttribute('content', STUDIO_BACKGROUND);
+  }, []);
 
   const spawnRipple = useCallback((clientX: number, clientY: number) => {
     const rect = rootRef.current?.getBoundingClientRect();
@@ -61,7 +52,6 @@ export function FlowerExplosion() {
   const handleTriggerBurst = useCallback(
     (worldPos: [number, number, number], clientX?: number, clientY?: number) => {
       setHasInteracted(true);
-      setBurstCount((c) => c + 1);
       setBurstEvent({
         id: nextBurstIdRef.current++,
         position: worldPos,
@@ -74,31 +64,17 @@ export function FlowerExplosion() {
     [spawnRipple],
   );
 
-  const handleDockBurst = useCallback(() => {
-    const jitterX = (Math.random() - 0.5) * 1.4;
-    const jitterY = (Math.random() - 0.5) * 0.9;
-    handleTriggerBurst([jitterX, jitterY, 0.25]);
-  }, [handleTriggerBurst]);
-
-  const handleReset = useCallback(() => {
-    setResetSignal((s) => s + 1);
-    setBurstCount(1);
-  }, []);
-
-  const handleChangeParams = useCallback((next: Partial<SimulationParams>) => {
-    setParams((prev) => ({ ...prev, ...next }));
-  }, []);
-
-  const handleToggleTune = useCallback(() => {
-    setTuneOpen((open) => !open);
-  }, []);
-
-  const handleCloseTune = useCallback(() => {
-    setTuneOpen(false);
-  }, []);
-
-  const handleToggleDarkMode = useCallback(() => {
-    setDarkMode((prev) => !prev);
+  // Project exact 3D invisible bounding-box dimensions into CSS vars & SVG viewBox
+  const handleBoundsProject = useCallback((bounds: ProjectedCavityBounds) => {
+    const el = rootRef.current;
+    if (el) {
+      el.style.setProperty('--fe-cavity-w', `${bounds.width.toFixed(1)}px`);
+      el.style.setProperty('--fe-cavity-h', `${bounds.height.toFixed(1)}px`);
+      el.style.setProperty('--fe-cavity-cy', `${bounds.centerYOffset.toFixed(1)}px`);
+    }
+    const w = Math.max(40, Math.round(bounds.width));
+    const h = Math.max(40, Math.round(bounds.height));
+    setFrameSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
   }, []);
 
   const canvasDpr = useMemo<[number, number]>(
@@ -112,31 +88,28 @@ export function FlowerExplosion() {
   return (
     <div
       ref={rootRef}
-      data-theme={darkMode ? 'dark' : 'light'}
       className="fe-root"
-      style={{ backgroundColor: bgColor }}
+      style={{ backgroundColor: STUDIO_BACKGROUND }}
     >
       <div className="fe-canvas-wrap">
         <Canvas
           dpr={canvasDpr}
-          camera={{ position: [0, 0.08, 6.35], fov: 38, near: 0.1, far: 45 }}
+          camera={{ position: [0, 0, 12.2], fov: 34, near: 0.1, far: 50 }}
           gl={{
             antialias: true,
             stencil: false,
             powerPreference: 'high-performance',
             toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.06,
+            toneMappingExposure: 1.04,
           }}
         >
           <Suspense fallback={null}>
             <FlowerScene
-              params={params}
-              darkMode={darkMode}
-              resetSignal={resetSignal}
+              container={DEFAULT_CONTAINER}
               burstEvent={burstEvent}
               onTriggerBurst={handleTriggerBurst}
               onPointerInteract={handlePointerInteract}
-              onParticleCountReady={setParticleCount}
+              onBoundsProject={handleBoundsProject}
             />
           </Suspense>
         </Canvas>
@@ -154,30 +127,57 @@ export function FlowerExplosion() {
         ))}
       </div>
 
-      {/* Subtle studio interaction cue that fades once the user engages */}
+      {/* Subtle starter gallery frame matching the exact projected invisible 3D box (fades on hover) */}
       <div
-        className={clsx('fe-cue', !hasInteracted && 'is-visible')}
+        className={clsx('fe-empty-cue', !hasInteracted && 'is-visible')}
         aria-hidden={hasInteracted}
       >
-        <p className="fe-cue-text">
-          <span className="fe-cue-hover">Move cursor to advect · Click to bloom</span>
-          <span className="fe-cue-touch">Drag to advect · Tap to bloom</span>
-        </p>
+        <div className="fe-empty-frame">
+          <svg
+            className="fe-empty-frame-svg"
+            viewBox={`0 0 ${frameSize.w} ${frameSize.h}`}
+            width="100%"
+            height="100%"
+            aria-hidden="true"
+          >
+            <defs>
+              <mask id={frameMaskId}>
+                <rect
+                  x={1}
+                  y={1}
+                  width={Math.max(2, frameSize.w - 2)}
+                  height={Math.max(2, frameSize.h - 2)}
+                  rx={32}
+                  ry={32}
+                  fill="none"
+                  stroke="white"
+                  strokeWidth={4}
+                  pathLength={1}
+                  className="fe-frame-draw-mask"
+                />
+              </mask>
+            </defs>
+            <rect
+              x={1}
+              y={1}
+              width={Math.max(2, frameSize.w - 2)}
+              height={Math.max(2, frameSize.h - 2)}
+              rx={32}
+              ry={32}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.5}
+              strokeDasharray="5 5"
+              strokeLinecap="round"
+              mask={`url(#${frameMaskId})`}
+            />
+          </svg>
+          <p className="fe-empty-text">
+            <span className="fe-cue-hover">Hover to bloom · Click to burst</span>
+            <span className="fe-cue-touch">Drag to bloom · Tap to burst</span>
+          </p>
+        </div>
       </div>
-
-      <FloatingDock
-        burstCount={burstCount}
-        particleCount={particleCount}
-        params={params}
-        tuneOpen={tuneOpen}
-        darkMode={darkMode}
-        onChangeParams={handleChangeParams}
-        onToggleTune={handleToggleTune}
-        onCloseTune={handleCloseTune}
-        onBurst={handleDockBurst}
-        onReset={handleReset}
-        onToggleDarkMode={handleToggleDarkMode}
-      />
     </div>
   );
 }
