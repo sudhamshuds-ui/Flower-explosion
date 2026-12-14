@@ -37,13 +37,13 @@ function ResponsiveCameraRig({
     const halfTanV = Math.tan(vFovRad * 0.5);
     const halfTanH = halfTanV * aspect;
 
-    // Comfortable gallery margins around the invisible portrait box
-    const targetH = container.height * 1.42;
-    const targetW = container.width * 1.38;
+    // Larger 16:9 gallery box (~78% viewport) with clean warm studio margins
+    const targetH = container.height * 1.24;
+    const targetW = container.width * 1.22;
 
     const distV = (targetH * 0.5) / halfTanV;
     const distH = (targetW * 0.5) / halfTanH;
-    const zDist = Math.max(distV, distH, 11.4);
+    const zDist = Math.max(distV, distH, 10.6);
 
     camera.position.set(0, 0, zDist);
     camera.lookAt(0, 0, 0);

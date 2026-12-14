@@ -22,7 +22,7 @@ export function FlowerExplosion() {
   const [burstEvent, setBurstEvent] = useState<BurstEvent | null>(null);
   const [hasInteracted, setHasInteracted] = useState(false);
   const [ripples, setRipples] = useState<TapRipple[]>([]);
-  const [frameSize, setFrameSize] = useState({ w: 468, h: 556 });
+  const [frameSize, setFrameSize] = useState({ w: 800, h: 450 });
 
   useEffect(() => {
     document.body.style.backgroundColor = STUDIO_BACKGROUND;

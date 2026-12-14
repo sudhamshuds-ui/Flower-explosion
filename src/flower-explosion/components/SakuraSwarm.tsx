@@ -16,6 +16,8 @@ interface SakuraSwarmProps {
 interface PetalState {
   active: boolean;
   isAmbient: boolean;
+  lobeIndex: number;
+  homeOffset: THREE.Vector3;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   rot: THREE.Euler;
@@ -24,9 +26,17 @@ interface PetalState {
   age: number;
   maxLife: number;
   phase: number;
-  /** Monotonic spawn order so oldest excess petals drain first */
   spawnSeq: number;
 }
+
+// Five overlapping cumulus-like sakura cloud centers spanning the 16:9 box
+const CLOUD_LOBES: Array<{ center: [number, number, number]; radius: number }> = [
+  { center: [-2.35, 0.25, 0.12], radius: 1.35 },
+  { center: [-0.85, 0.68, -0.18], radius: 1.48 },
+  { center: [0.42, -0.22, 0.22], radius: 1.55 },
+  { center: [1.85, 0.48, -0.14], radius: 1.42 },
+  { center: [2.45, -0.58, 0.16], radius: 1.25 },
+];
 
 // Reusable scratch objects (zero GC allocations inside useFrame)
 const _dummyMatrix = new THREE.Matrix4();
@@ -38,8 +48,9 @@ const _tmpDelta = new THREE.Vector3();
 const _tmpDir = new THREE.Vector3();
 const _tmpVortex = new THREE.Vector3();
 const _tmpPtrDir = new THREE.Vector3();
+const _tmpTarget = new THREE.Vector3();
 
-/** Smooth, divergence-free 3D curl-like ambient air current */
+/** Smooth 3D curl-like air current for billowing sakura clouds */
 function sampleAirCurrent(
   x: number,
   y: number,
@@ -48,16 +59,16 @@ function sampleAirCurrent(
   out: THREE.Vector3,
 ) {
   const vx =
-    Math.sin(y * 0.92 + t * 0.62) * 0.62 +
-    Math.cos(z * 1.35 - t * 0.48) * 0.34 +
-    Math.sin((x + y) * 0.55 + t * 0.35) * 0.22;
+    Math.sin(y * 0.85 + t * 0.52) * 0.48 +
+    Math.cos(z * 1.25 - t * 0.42) * 0.28 +
+    Math.sin((x + y) * 0.48 + t * 0.3) * 0.18;
   const vy =
-    Math.cos(x * 0.85 - t * 0.54) * 0.52 +
-    Math.sin(z * 1.18 + t * 0.42) * 0.28 -
-    0.14; // Very gentle natural petal float/drift
+    Math.cos(x * 0.78 - t * 0.46) * 0.42 +
+    Math.sin(z * 1.1 + t * 0.36) * 0.22 -
+    0.08;
   const vz =
-    Math.sin(x * 1.05 + t * 0.46) * 0.44 +
-    Math.cos(y * 1.15 - t * 0.52) * 0.36;
+    Math.sin(x * 0.92 + t * 0.4) * 0.36 +
+    Math.cos(y * 1.05 - t * 0.45) * 0.3;
   out.set(vx, vy, vz);
 }
 
@@ -73,14 +84,12 @@ export function SakuraSwarm({
   const { geometry, material } = useMemo(() => {
     const geo = createSakuraPetalGeometry();
 
-    // Per-instance botanical color & flutter metadata
     const baseColors = new Float32Array(maxPool * 3);
     const tipColors = new Float32Array(maxPool * 3);
     const meta = new Float32Array(maxPool * 2);
 
     for (let i = 0; i < maxPool; i++) {
       const shade = SAKURA_SHADES[i % SAKURA_SHADES.length];
-      // Slight per-petal organic tint jitter
       const jitter = (Math.random() - 0.5) * 0.05;
       baseColors[i * 3 + 0] = THREE.MathUtils.clamp(shade.base[0] + jitter, 0, 1);
       baseColors[i * 3 + 1] = THREE.MathUtils.clamp(shade.base[1] + jitter * 0.6, 0, 1);
@@ -109,7 +118,6 @@ export function SakuraSwarm({
     };
   }, [geometry, material]);
 
-  // Initialize petal pool with a few graceful default clusters flowing in the box
   const petalsRef = useRef<PetalState[]>([]);
   const spawnSeqRef = useRef(1);
   const lastBurstIdRef = useRef(-1);
@@ -119,32 +127,34 @@ export function SakuraSwarm({
   const wasPointerActiveRef = useRef(false);
 
   if (petalsRef.current.length === 0) {
-    const clusterCenters: Array<[number, number, number]> = [
-      [-0.75, 0.85, 0.12],
-      [0.65, -0.35, -0.14],
-      [-0.25, -1.15, 0.18],
-    ];
-
     const list: PetalState[] = [];
     for (let i = 0; i < maxPool; i++) {
       const isAmbient = i < PETAL_CONFIG.ambientCount;
-      const cluster = clusterCenters[i % clusterCenters.length];
+      const lobeIndex = i % CLOUD_LOBES.length;
+      const lobe = CLOUD_LOBES[lobeIndex];
 
-      // Organic spread around each default cluster inside the invisible box
-      const angle = Math.random() * Math.PI * 2;
-      const rad = 0.25 + Math.pow(Math.random(), 0.7) * 1.25;
+      // Dense puffy cloud core + airy outer wisps
+      const theta = Math.random() * Math.PI * 2;
+      const cosPhi = Math.random() * 2 - 1;
+      const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
+      const r = lobe.radius * Math.pow(Math.random(), 0.62);
+
+      const ox = sinPhi * Math.cos(theta) * r * 1.15;
+      const oy = cosPhi * r * 0.88;
+      const oz = sinPhi * Math.sin(theta) * Math.min(r * 0.58, container.depth * 0.38);
+
       const px = THREE.MathUtils.clamp(
-        cluster[0] + Math.cos(angle) * rad,
-        -container.width * 0.42,
-        container.width * 0.42,
+        lobe.center[0] + ox,
+        -container.width * 0.45,
+        container.width * 0.45,
       );
       const py = THREE.MathUtils.clamp(
-        cluster[1] + Math.sin(angle) * rad * 1.1,
-        -container.height * 0.42,
-        container.height * 0.42,
+        lobe.center[1] + oy,
+        -container.height * 0.45,
+        container.height * 0.45,
       );
       const pz = THREE.MathUtils.clamp(
-        cluster[2] + (Math.random() - 0.5) * container.depth * 0.65,
+        lobe.center[2] + oz,
         -container.depth * 0.42,
         container.depth * 0.42,
       );
@@ -152,11 +162,13 @@ export function SakuraSwarm({
       list.push({
         active: isAmbient,
         isAmbient,
+        lobeIndex,
+        homeOffset: new THREE.Vector3(ox, oy, oz),
         pos: new THREE.Vector3(px, py, pz),
         vel: new THREE.Vector3(
-          (Math.random() - 0.5) * 0.55,
-          (Math.random() - 0.5) * 0.45,
           (Math.random() - 0.5) * 0.35,
+          (Math.random() - 0.5) * 0.3,
+          (Math.random() - 0.5) * 0.25,
         ),
         rot: new THREE.Euler(
           Math.random() * Math.PI * 2,
@@ -164,11 +176,11 @@ export function SakuraSwarm({
           Math.random() * Math.PI * 2,
         ),
         angVel: new THREE.Vector3(
-          (Math.random() - 0.5) * 1.4,
-          (Math.random() - 0.5) * 1.4,
-          (Math.random() - 0.5) * 1.2,
+          (Math.random() - 0.5) * 1.3,
+          (Math.random() - 0.5) * 1.3,
+          (Math.random() - 0.5) * 1.1,
         ),
-        baseScale: 0.78 + Math.random() * 0.64,
+        baseScale: 0.68 + Math.random() * 0.68,
         age: isAmbient ? 1.5 + Math.random() * 2.0 : 0,
         maxLife: 999,
         phase: Math.random() * Math.PI * 2,
@@ -178,12 +190,13 @@ export function SakuraSwarm({
     petalsRef.current = list;
   }
 
-  /** Helper to spawn N temporary petals around a 3D origin with burst velocity */
+  /** Spawns a billowing cloud burst of N petals around a 3D origin */
   const spawnBurstAt = (
     origin: THREE.Vector3,
     count: number,
     speedMin: number,
     speedMax: number,
+    spreadRadius: number,
     inheritVel?: THREE.Vector3,
   ) => {
     const petals = petalsRef.current;
@@ -199,17 +212,17 @@ export function SakuraSwarm({
         const dy = cosPhi;
         const dz = sinPhi * Math.sin(theta);
 
-        const jitterR = 0.08 + Math.random() * 0.24;
+        const jitterR = Math.pow(Math.random(), 0.7) * spreadRadius;
         p.pos.set(
           THREE.MathUtils.clamp(
             origin.x + dx * jitterR,
-            -container.width * 0.46,
-            container.width * 0.46,
+            -container.width * 0.47,
+            container.width * 0.47,
           ),
           THREE.MathUtils.clamp(
             origin.y + dy * jitterR,
-            -container.height * 0.46,
-            container.height * 0.46,
+            -container.height * 0.47,
+            container.height * 0.47,
           ),
           THREE.MathUtils.clamp(
             origin.z + dz * jitterR * 0.65,
@@ -219,9 +232,9 @@ export function SakuraSwarm({
         );
 
         const speed = speedMin + Math.random() * (speedMax - speedMin);
-        p.vel.set(dx * speed, dy * speed + 0.35, dz * speed * 0.65);
+        p.vel.set(dx * speed, dy * speed + 0.18, dz * speed * 0.6);
         if (inheritVel) {
-          p.vel.addScaledVector(inheritVel, 0.32);
+          p.vel.addScaledVector(inheritVel, 0.18);
         }
 
         p.rot.set(
@@ -230,13 +243,13 @@ export function SakuraSwarm({
           Math.random() * Math.PI * 2,
         );
         p.angVel.set(
-          (Math.random() - 0.5) * 5.2,
-          (Math.random() - 0.5) * 5.2,
           (Math.random() - 0.5) * 4.2,
+          (Math.random() - 0.5) * 4.2,
+          (Math.random() - 0.5) * 3.5,
         );
-        p.baseScale = 0.72 + Math.random() * 0.68;
+        p.baseScale = 0.62 + Math.random() * 0.72;
         p.age = 0;
-        p.maxLife = 4.6 + Math.random() * 2.8;
+        p.maxLife = 4.8 + Math.random() * 3.0;
         p.phase = Math.random() * Math.PI * 2;
         p.active = true;
         p.spawnSeq = spawnSeqRef.current++;
@@ -245,7 +258,7 @@ export function SakuraSwarm({
     }
   };
 
-  // Trigger dramatic click/tap explosion
+  // Dramatic click / tap sakura cloud explosion
   useEffect(() => {
     if (!burstEvent || burstEvent.id === lastBurstIdRef.current) return;
     lastBurstIdRef.current = burstEvent.id;
@@ -253,29 +266,28 @@ export function SakuraSwarm({
     const origin = new THREE.Vector3(...burstEvent.position);
     const petals = petalsRef.current;
 
-    // 1. Blast all existing active petals radially outward with swirling curl impulse
+    // 1. Billowing radial shockwave + swirl on existing petals
     for (let i = 0; i < maxPool; i++) {
       const p = petals[i];
       if (!p.active) continue;
       _tmpDelta.subVectors(p.pos, origin);
       const dist = _tmpDelta.length();
-      const falloff = Math.max(0, 1 - dist / 4.2);
+      const falloff = Math.max(0, 1 - dist / 4.8);
       if (falloff > 0.001) {
-        _tmpDir.copy(_tmpDelta).divideScalar(dist + 0.08);
-        const impulse = (3.8 + Math.random() * 2.4) * falloff * burstEvent.strength;
+        _tmpDir.copy(_tmpDelta).divideScalar(dist + 0.1);
+        const impulse = (2.8 + Math.random() * 2.0) * falloff * burstEvent.strength;
         p.vel.addScaledVector(_tmpDir, impulse);
-        // Swirling lift & spin
-        p.vel.x += -_tmpDir.y * impulse * 0.38;
-        p.vel.y += (_tmpDir.x * 0.38 + 0.32) * impulse;
-        p.vel.z += (Math.random() - 0.5) * impulse * 0.65;
-        p.angVel.x += (Math.random() - 0.5) * 7.0 * falloff;
-        p.angVel.y += (Math.random() - 0.5) * 7.0 * falloff;
-        p.angVel.z += (Math.random() - 0.5) * 6.0 * falloff;
+        p.vel.x += -_tmpDir.y * impulse * 0.35;
+        p.vel.y += (_tmpDir.x * 0.35 + 0.25) * impulse;
+        p.vel.z += (Math.random() - 0.5) * impulse * 0.55;
+        p.angVel.x += (Math.random() - 0.5) * 5.5 * falloff;
+        p.angVel.y += (Math.random() - 0.5) * 5.5 * falloff;
+        p.angVel.z += (Math.random() - 0.5) * 4.8 * falloff;
       }
     }
 
-    // 2. Spawn a rich radial burst of fresh sakura petals at the click point
-    spawnBurstAt(origin, PETAL_CONFIG.clickBurstCount, 2.2, 5.4);
+    // 2. Unleash a lush billowing cloud of 185 fresh sakura petals
+    spawnBurstAt(origin, PETAL_CONFIG.clickBurstCount, 1.4, 4.2, 0.55);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [burstEvent]);
 
@@ -291,20 +303,20 @@ export function SakuraSwarm({
     const ptrActive = pointerActiveRef.current;
     const ptrPos = pointerWorldRef.current;
 
-    // 1. Pointer velocity + hover burst emission inside the invisible box
+    // 1. Track smoothed cursor velocity & emit rich trailing hover petal clouds
     if (ptrActive) {
       if (!wasPointerActiveRef.current) {
         prevPointerRef.current.copy(ptrPos);
         lastEmitPosRef.current.copy(ptrPos);
         wasPointerActiveRef.current = true;
-        // Immediate welcoming flutter burst on entering the invisible box
-        spawnBurstAt(ptrPos, 8, 1.0, 2.6);
+        // Soft cloud bloom on entering the 16:9 box
+        spawnBurstAt(ptrPos, 32, 0.45, 1.45, 0.48);
       } else {
         _tmpVel
           .subVectors(ptrPos, prevPointerRef.current)
           .divideScalar(Math.max(dt, 0.008));
-        if (_tmpVel.length() > 22) _tmpVel.setLength(22);
-        smoothPointerVelRef.current.lerp(_tmpVel, 0.38);
+        if (_tmpVel.length() > 14) _tmpVel.setLength(14);
+        smoothPointerVelRef.current.lerp(_tmpVel, 0.28);
         prevPointerRef.current.copy(ptrPos);
 
         const moved = ptrPos.distanceTo(lastEmitPosRef.current);
@@ -312,8 +324,9 @@ export function SakuraSwarm({
           spawnBurstAt(
             ptrPos,
             PETAL_CONFIG.hoverEmitCount,
-            0.75,
-            2.1,
+            0.35,
+            1.15,
+            0.46,
             smoothPointerVelRef.current,
           );
           lastEmitPosRef.current.copy(ptrPos);
@@ -324,17 +337,17 @@ export function SakuraSwarm({
       wasPointerActiveRef.current = false;
     }
 
-    // 2. Count active petals & find excess pressure for natural invisible draining
+    // 2. Count active petals & compute excess pressure for invisible scale-down drain
     let activeCount = 0;
     for (let i = 0; i < maxPool; i++) {
       if (petals[i].active) activeCount++;
     }
     const excess = Math.max(0, activeCount - PETAL_CONFIG.softCap);
 
-    // Inner collision bounds inside the invisible portrait box
-    const halfW = container.width * 0.5 - 0.22;
-    const halfH = container.height * 0.5 - 0.22;
-    const halfD = container.depth * 0.5 - 0.16;
+    // Confined 16:9 invisible wall bounds
+    const halfW = container.width * 0.5 - 0.14;
+    const halfH = container.height * 0.5 - 0.14;
+    const halfD = container.depth * 0.5 - 0.12;
 
     const ptrSpeed = smoothPointerVelRef.current.length();
     if (ptrSpeed > 0.001) {
@@ -343,7 +356,7 @@ export function SakuraSwarm({
       _tmpPtrDir.set(0, 1, 0);
     }
 
-    // 3. Step physics, hover advection, wall collisions, and scale-down drain
+    // 3. Step cloud physics, gentle hover flow, wall collisions, and smooth scale-down drain
     for (let i = 0; i < maxPool; i++) {
       const p = petals[i];
       if (!p.active) {
@@ -352,13 +365,12 @@ export function SakuraSwarm({
         continue;
       }
 
-      // Advance age; gently accelerate drain on oldest excess non-ambient petals
+      // Natural aging + smooth accelerated drain on oldest excess petals
       let ageRate = 1.0;
       if (!p.isAmbient && excess > 0) {
-        // Older petals drain smoothly first so new hover/click bursts stay vibrant
         const recency = Math.max(0, spawnSeqRef.current - p.spawnSeq);
-        const ageBias = recency > PETAL_CONFIG.softCap * 0.65 ? 1.85 : 1.0;
-        ageRate = 1.0 + excess * 0.032 * ageBias;
+        const ageBias = recency > PETAL_CONFIG.softCap * 0.55 ? 2.0 : 1.0;
+        ageRate = 1.0 + excess * 0.0075 * ageBias;
       }
       p.age += dt * ageRate;
 
@@ -369,84 +381,95 @@ export function SakuraSwarm({
         continue;
       }
 
-      // Ambient 3D curl-like air current + delicate leaf flutter
-      sampleAirCurrent(p.pos.x, p.pos.y, p.pos.z, elapsed + p.phase * 0.2, _tmpVel);
-      p.vel.addScaledVector(_tmpVel, 1.35 * dt);
+      // Ambient billowing curl air current
+      sampleAirCurrent(p.pos.x, p.pos.y, p.pos.z, elapsed + p.phase * 0.18, _tmpVel);
+      p.vel.addScaledVector(_tmpVel, 1.05 * dt);
 
-      // Very gentle centering pull so ambient clusters stay gracefully balanced
-      p.vel.x -= p.pos.x * 0.06 * dt;
-      p.vel.y -= p.pos.y * 0.045 * dt;
-      p.vel.z -= p.pos.z * 0.18 * dt;
+      // Soft cloud-lobe cohesion for ambient petals so they read as drifting sakura clouds
+      if (p.isAmbient) {
+        const lobe = CLOUD_LOBES[p.lobeIndex];
+        const driftX = Math.sin(elapsed * 0.24 + p.lobeIndex * 1.7) * 0.42;
+        const driftY = Math.cos(elapsed * 0.21 + p.lobeIndex * 2.1) * 0.28;
+        _tmpTarget.set(
+          lobe.center[0] + driftX + p.homeOffset.x,
+          lobe.center[1] + driftY + p.homeOffset.y,
+          lobe.center[2] + p.homeOffset.z,
+        );
+        _tmpDelta.subVectors(_tmpTarget, p.pos);
+        p.vel.addScaledVector(_tmpDelta, 0.46 * dt);
+      } else {
+        // Very gentle Z centering so spawned clouds stay nicely within the box depth
+        p.vel.z -= p.pos.z * 0.16 * dt;
+      }
 
-      // Interactive cursor hover flow (fluid wake + vortex swirl + soft parting)
+      // Gentle, silky cursor hover flow (soft wake + delicate curl + subtle parting)
       if (ptrActive) {
         _tmpDelta.subVectors(p.pos, ptrPos);
         const dist = Math.hypot(_tmpDelta.x, _tmpDelta.y, _tmpDelta.z * 0.65);
-        const hoverRadius = 2.05;
+        const hoverRadius = 2.35;
         if (dist < hoverRadius) {
           const falloff = 1 - dist / hoverRadius;
           const falloffSq = falloff * falloff;
-          _tmpDir.copy(_tmpDelta).divideScalar(dist + 0.05);
+          _tmpDir.copy(_tmpDelta).divideScalar(dist + 0.08);
 
-          // Follow cursor air stream smoothly
-          p.vel.addScaledVector(smoothPointerVelRef.current, falloffSq * 1.45 * dt * 10.0);
+          // Soft air-stream flow following cursor motion
+          p.vel.addScaledVector(smoothPointerVelRef.current, falloffSq * 0.42 * dt * 7.0);
 
-          // Vortex curl around cursor motion
+          // Delicate vortex curl around cursor trajectory
           _tmpVortex.crossVectors(_tmpDir, _tmpPtrDir);
           p.vel.addScaledVector(
             _tmpVortex,
-            falloff * (1.1 + ptrSpeed * 0.45) * dt * 5.2,
+            falloff * (0.45 + ptrSpeed * 0.16) * dt * 3.0,
           );
 
-          // Soft radial parting so petals part & flutter gracefully around cursor
-          p.vel.addScaledVector(_tmpDir, falloffSq * (1.8 + ptrSpeed * 0.28) * dt * 5.0);
+          // Subtle cushion parting (never flings petals violently)
+          p.vel.addScaledVector(_tmpDir, falloffSq * (0.52 + ptrSpeed * 0.08) * dt * 2.8);
 
-          // Impart organic fluttering spin torque
-          p.angVel.x += _tmpVortex.x * falloff * 5.5 * dt;
-          p.angVel.y += _tmpVortex.y * falloff * 5.5 * dt;
-          p.angVel.z += (ptrSpeed * 0.35 + 1.2) * falloff * dt * (p.phase > Math.PI ? 1 : -1);
+          // Soft fluttering spin torque
+          p.angVel.x += _tmpVortex.x * falloff * 2.4 * dt;
+          p.angVel.y += _tmpVortex.y * falloff * 2.4 * dt;
+          p.angVel.z += (ptrSpeed * 0.14 + 0.5) * falloff * dt * (p.phase > Math.PI ? 1 : -1);
         }
       }
 
-      // Aerodynamic drag (smooth silky motion, zero jitter)
-      const linearDrag = Math.exp(-1.55 * dt);
+      // Silky aerodynamic drag
+      const linearDrag = Math.exp(-1.75 * dt);
       p.vel.multiplyScalar(linearDrag);
 
       const speed = p.vel.length();
-      if (speed > 9.5) {
-        p.vel.multiplyScalar(9.5 / speed);
+      if (speed > 7.5) {
+        p.vel.multiplyScalar(7.5 / speed);
       }
 
-      // Integrate position
       p.pos.addScaledVector(p.vel, dt);
 
-      // Soft physical collisions with all 6 invisible container walls
-      const restitution = 0.56;
+      // Soft physical collisions with all 6 invisible 16:9 walls
+      const restitution = 0.52;
       if (p.pos.x < -halfW) {
         p.pos.x = -halfW;
         if (p.vel.x < 0) {
           p.vel.x = -p.vel.x * restitution;
-          p.angVel.z -= p.vel.y * 0.6;
+          p.angVel.z -= p.vel.y * 0.45;
         }
       } else if (p.pos.x > halfW) {
         p.pos.x = halfW;
         if (p.vel.x > 0) {
           p.vel.x = -p.vel.x * restitution;
-          p.angVel.z += p.vel.y * 0.6;
+          p.angVel.z += p.vel.y * 0.45;
         }
       }
 
       if (p.pos.y < -halfH) {
         p.pos.y = -halfH;
         if (p.vel.y < 0) {
-          p.vel.y = -p.vel.y * restitution + 0.18;
-          p.angVel.x += p.vel.z * 0.7;
+          p.vel.y = -p.vel.y * restitution + 0.12;
+          p.angVel.x += p.vel.z * 0.55;
         }
       } else if (p.pos.y > halfH) {
         p.pos.y = halfH;
         if (p.vel.y > 0) {
           p.vel.y = -p.vel.y * restitution;
-          p.angVel.x -= p.vel.z * 0.7;
+          p.angVel.x -= p.vel.z * 0.55;
         }
       }
 
@@ -462,27 +485,26 @@ export function SakuraSwarm({
         }
       }
 
-      // Integrate organic 3D tumbling & gentle flutter oscillation
-      const angDrag = Math.exp(-1.35 * dt);
+      // Organic 3D tumbling & gentle flutter
+      const angDrag = Math.exp(-1.45 * dt);
       p.angVel.multiplyScalar(angDrag);
-      p.rot.x += (p.angVel.x + Math.sin(elapsed * 1.4 + p.phase) * 0.45) * dt;
-      p.rot.y += (p.angVel.y + Math.cos(elapsed * 1.15 + p.phase) * 0.5) * dt;
-      p.rot.z += (p.angVel.z + Math.sin(elapsed * 0.95 + p.phase * 1.3) * 0.35) * dt;
+      p.rot.x += (p.angVel.x + Math.sin(elapsed * 1.3 + p.phase) * 0.42) * dt;
+      p.rot.y += (p.angVel.y + Math.cos(elapsed * 1.1 + p.phase) * 0.46) * dt;
+      p.rot.z += (p.angVel.z + Math.sin(elapsed * 0.9 + p.phase * 1.3) * 0.32) * dt;
 
-      // Smooth scale-in (0 -> 1 over 0.28s) and natural scale-down drain (1 -> 0 over final 0.95s)
+      // Smooth scale-in (0 -> 1 over 0.3s) & natural invisible scale-down drain (1 -> 0 over final 1.1s)
       let lifeScale = 1.0;
       if (!p.isAmbient) {
-        const enterDur = 0.28;
-        const exitDur = 0.95;
+        const enterDur = 0.3;
+        const exitDur = 1.1;
         if (p.age < enterDur) {
           const t = p.age / enterDur;
-          lifeScale = 1 - Math.pow(1 - t, 3); // smooth ease-out bloom in
+          lifeScale = 1 - Math.pow(1 - t, 3);
         } else if (p.age > p.maxLife - exitDur) {
           const t = Math.max(0, (p.maxLife - p.age) / exitDur);
-          lifeScale = t * t * (3 - 2 * t); // silky smoothstep scale-down drain
+          lifeScale = t * t * (3 - 2 * t);
         }
       } else if (p.age < 0.65) {
-        // Gentle initial entrance bloom for ambient cluster
         const t = Math.min(1, p.age / 0.65);
         lifeScale = 1 - Math.pow(1 - t, 3);
       }
